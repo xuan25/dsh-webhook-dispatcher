@@ -514,15 +514,12 @@ const promptCfg = {
   maxQueue: 100,
   maxBodyBytes: 1024,
 }
-const RULES = 'Execution rules: see the "Trigger session" section of the dsh-webhook-dispatcher skill.'
 ok('prompt: delivery with content, no policy (static layer first)', () => {
   const text = buildPrompt(promptCfg, { contentType: 'application/json', bytes: 7, content: '{"a":1}' })
   assert.equal(
     text,
     [
-      '<dsh-webhook-dispatcher> delivery from endpoint "GitHub" (/hooks/gh):',
-      '',
-      RULES,
+      '<dsh-webhook-dispatcher> delivery from endpoint "GitHub":',
       '',
       'Content-Type: application/json',
       'Bytes: 7',
@@ -538,12 +535,10 @@ ok('prompt: no-content delivery + policy block (static layer first)', () => {
   assert.equal(
     text,
     [
-      '<dsh-webhook-dispatcher> delivery from endpoint "GitHub" (/hooks/gh):',
+      '<dsh-webhook-dispatcher> delivery from endpoint "GitHub":',
       '',
       'Policy:',
       'act on it',
-      '',
-      RULES,
       '',
       '(no content)',
     ].join('\n'),
@@ -551,10 +546,17 @@ ok('prompt: no-content delivery + policy block (static layer first)', () => {
 })
 ok('prompt: no-content GET, no policy (static layer first)', () => {
   const text = buildPrompt(promptCfg, null)
-  assert.equal(
-    text,
-    ['<dsh-webhook-dispatcher> delivery from endpoint "GitHub" (/hooks/gh):', '', RULES, '', '(no content)'].join('\n'),
-  )
+  assert.equal(text, ['<dsh-webhook-dispatcher> delivery from endpoint "GitHub":', '', '(no content)'].join('\n'))
+})
+ok('prompt: no execution-contract line in the source or the built prompt', () => {
+  const source = readFileSync(new URL('../src/prompt.ts', import.meta.url), 'utf8')
+  assert.ok(!source.includes('Execution rules'), 'prompt source still carries the execution-rules pointer')
+  for (const content of [null, { contentType: 'text/plain', bytes: 3, content: 'abc' }]) {
+    for (const policy of ['', 'act on it']) {
+      const text = buildPrompt({ ...promptCfg, policy }, content)
+      assert.ok(!text.includes('Execution rules'), `unexpected contract line (policy=${JSON.stringify(policy)})`)
+    }
+  }
 })
 ok('prompt: an empty policy omits the block', () => {
   const text = buildPrompt(promptCfg, { contentType: 'text/plain', bytes: 3, content: 'abc' })
@@ -774,7 +776,7 @@ await okA('dispatch: the spawn receives the prompt and the payload', async () =>
   await tick2()
   const { prompt, content } = c.pending[0].req
   assert.equal(content.contentType, 'application/json')
-  assert.equal(prompt.split('\n')[0], '<dsh-webhook-dispatcher> delivery from endpoint "GitHub" (/hooks/gh):')
+  assert.equal(prompt.split('\n')[0], '<dsh-webhook-dispatcher> delivery from endpoint "GitHub":')
   assert.match(prompt, /\n```\n\{\}\n```$/)
   c.settle(0, { ok: true, sessionId: 's1' })
   await tick2()
