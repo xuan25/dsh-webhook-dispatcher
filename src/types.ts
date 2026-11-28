@@ -175,7 +175,7 @@ export interface StatusResult {
   ingress: {
     via: string
     host: string
-    port: number
+    port: number | undefined
     routesRegistered: number
   }
   endpoints: EndpointStatus[]
