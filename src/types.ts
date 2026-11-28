@@ -31,6 +31,12 @@ export interface EndpointConfig {
   sandbox?: SandboxMode
   /** Trigger session model (absent: the default selection ladder). */
   model?: string
+  /** The agent preset of the trigger session (absent: the deployment
+   * default preset; a named preset is a hard requirement - an unknown
+   * preset id, or a host without the preset service, fails the dispatch as
+   * create_failed; a preset whose composition is broken fails when it is
+   * mounted during creation). */
+  preset?: string
   /** Reasoning effort of the trigger session (a member of the closed level
    * set, REASONING_EFFORTS in config.ts; absent: the framework provider
    * default; the framework re-checks the per-model support of the route at
@@ -58,6 +64,7 @@ export interface DeliveredEndpoint {
   auth?: string
   sandbox?: SandboxMode
   model?: string
+  preset?: string
   reasoningEffort?: string
   maxConcurrent?: number
   maxQueue?: number

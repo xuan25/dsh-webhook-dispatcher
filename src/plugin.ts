@@ -84,11 +84,17 @@ interface AgentsService {
 
 /** The host's agent preset service surface (structural; dsh-agent-presets is not a dependency). */
 interface PresetService {
-  /** Deployment default when id is omitted; rejects for an unknown preset id. */
-  resolve(id?: string): Promise<{ id: string }>
+  /** Deployment default when id is omitted; rejects for an unknown preset id (a preset that exists but is broken resolves with a `broken` note and fails later, when it is mounted inside the create's setup hook). */
+  resolve(id?: string): Promise<{ id: string; broken?: string }>
   /** Plug the preset's agent-plane composition into the unpublished agent scope (the create's setup hook). */
   mount(agentCtx: unknown, id: string): Promise<void>
 }
+
+/** The resolved preset: the create's setup hook plus the resolved id (recorded as meta.agentPreset); or the create failure reason. */
+type PresetResolution = {
+  setup?: (agentCtx: unknown) => Promise<void>
+  id?: string
+} | { failed: string }
 
 interface DefaultModelSelection {
   provider: string
@@ -343,9 +349,12 @@ export class DshWebhookDispatcherPlugin extends Service {
 
   /**
    * The production trigger-session lifecycle: soft-read
-   * the agents service, resolve the deployment-default preset and the model
-   * selection ladder (the endpoint's model, when set, overlays the model
-   * field of the resolved base), prepare the session workspace (the
+   * the agents service, resolve the endpoint's preset (a named preset is a
+   * hard requirement - an unknown id fails the dispatch as create_failed
+   * before creation, a broken composition fails when mounted inside
+   * creation; the deployment default when the endpoint sets none) and the
+   * model selection ladder (the endpoint's model, when set, overlays the
+   * model field of the resolved base), prepare the session workspace (the
    * endpoint cwd, or the shared plugin workspace under
    * $DSH_HOME/dsh-webhook-dispatcher when unset), create
    * the session under the 300 s bounded deadline (late resolves are
@@ -371,7 +380,10 @@ export class DshWebhookDispatcherPlugin extends Service {
       return { ok: false, kind: 'create_failed', detail: 'the host provides no agents service' }
     }
 
-    const preset = await this.resolveDefaultPreset()
+    const preset = await this.resolvePreset(endpoint.preset)
+    if ('failed' in preset) {
+      return { ok: false, kind: 'create_failed', detail: preset.failed }
+    }
     const agentOptions = await this.resolveAgentOptions(endpoint)
     const workspace = await this.resolveWorkspace(endpoint)
 
@@ -526,9 +538,39 @@ export class DshWebhookDispatcherPlugin extends Service {
     }
   }
 
-  /** The deployment-default preset of the trigger session (no per-endpoint preset knob; missing service = baseline, resolution failure = warn + baseline). */
-  private async resolveDefaultPreset(): Promise<{ setup?: (agentCtx: unknown) => Promise<void>; id?: string }> {
+  /**
+   * The agent preset of the trigger session: a named preset (the
+   * endpoint's `preset`) is a hard requirement with no fallback (a silent
+   * fallback would hide a typo'd preset id): an unknown preset id fails
+   * resolution and the dispatch settles create_failed before the session
+   * is created; a preset that exists but is broken resolves and fails
+   * later, when the preset is mounted inside the create's setup hook (the
+   * dispatch still settles create_failed, from the create rejection); a
+   * host without the service fails as create_failed. No preset name = the
+   * deployment default (service missing = the baseline composition with no
+   * error; a rejected default resolution = warn + baseline; a broken
+   * default preset resolves and fails at the mount stage during creation,
+   * the same surface as a named preset).
+   */
+  private async resolvePreset(presetName: string | undefined): Promise<PresetResolution> {
     const service = this.getPresetsService()
+    if (presetName !== undefined) {
+      if (!service) {
+        return { failed: `agent preset "${presetName}" is unavailable: the host provides no agent preset service` }
+      }
+      let id: string
+      try {
+        id = (await service.resolve(presetName)).id
+      } catch (err) {
+        return { failed: `agent preset "${presetName}" is unavailable: ${errMsg(err)}` }
+      }
+      return {
+        id,
+        setup: async (agentCtx: unknown): Promise<void> => {
+          await service.mount(agentCtx, id)
+        },
+      }
+    }
     if (!service) return {}
     try {
       const id = (await service.resolve()).id

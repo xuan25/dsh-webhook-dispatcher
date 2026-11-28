@@ -39,6 +39,7 @@ const ENDPOINT_FIELDS = {
   auth: 'the env var NAME holding the expected X-Webhook-Token value (empty: open endpoint)',
   sandbox: `the trigger session sandbox mode (${SANDBOX_MODES.join(' | ')})`,
   model: 'the trigger session model (default: the default selection ladder)',
+  preset: 'the agent preset of the trigger session (a named preset is a hard requirement; an unresolvable preset fails the dispatch as create_failed; default: the deployment default preset)',
   maxConcurrent: 'max in-flight trigger sessions (default 1)',
   maxQueue: 'max queued deliveries (default 100)',
   maxBodyBytes: 'max request body bytes (default 262144)',
@@ -104,6 +105,7 @@ export const ENDPOINT_CONFIG = rejectUnknownKeys(
       .pattern(new RegExp(`^(${SANDBOX_MODES.join('|')})$`))
       .description(ENDPOINT_FIELDS.sandbox),
     model: Schema.string().description(ENDPOINT_FIELDS.model),
+    preset: Schema.string().description(ENDPOINT_FIELDS.preset),
     maxConcurrent: integerField(1, 1000, ENDPOINT_FIELDS.maxConcurrent),
     maxQueue: integerField(0, 100000, ENDPOINT_FIELDS.maxQueue),
     maxBodyBytes: integerField(1, 10485760, ENDPOINT_FIELDS.maxBodyBytes),
@@ -162,6 +164,7 @@ export const CONFIG_FIELD_TO_ENV = {
   auth: 'AUTH',
   sandbox: 'SANDBOX',
   model: 'MODEL',
+  preset: 'PRESET',
   maxConcurrent: 'MAX_CONCURRENT',
   maxQueue: 'MAX_QUEUE',
   maxBodyBytes: 'MAX_BODY_BYTES',
@@ -183,6 +186,7 @@ const ENV_FIELD_SUFFIXES: readonly string[] = [
   'AUTH',
   'SANDBOX',
   'MODEL',
+  'PRESET',
 ]
 
 /** The env form of an endpoint id segment (letter start, letters/digits, underscores standing for hyphens). */
@@ -292,8 +296,14 @@ function parseEndpointEnv(env: Record<string, string | undefined>, warn: (msg: s
  * - a present `reasoningEffort` must be a member of the closed level set
  *   (REASONING_EFFORTS; the framework re-checks the per-model support of the
  *   route at first request) - an outside value rejects the boot.
+ * - a present `preset` is a preset id: the boot validates the type only
+ *   (preset ids are deployment-specific; there is no closed set). A named
+ *   preset is a hard requirement at dispatch time: an unknown id fails the
+ *   affected dispatches as create_failed before session creation, a broken
+ *   composition fails when the preset is mounted during creation - never
+ *   the boot.
  * An empty value of the other optional fields (policy / cwd / auth / model /
- * sessionRetention) behaves as absent.
+ * preset / sessionRetention) behaves as absent.
  * @param raw the merged raw declarations (config layer over env).
  * @param env the process env: the auth presence check reads this record, not
  *   the merged one (a token value env can sit in the plugin namespace).
@@ -357,6 +367,7 @@ function buildEndpoints(raw: RawEndpoint[], env: Record<string, string | undefin
       sandbox = f.SANDBOX as SandboxMode
     }
     const model = f.MODEL !== undefined && f.MODEL !== '' ? f.MODEL : undefined
+    const preset = f.PRESET !== undefined && f.PRESET !== '' ? f.PRESET : undefined
     let reasoningEffort: string | undefined
     if (f.REASONING_EFFORT !== undefined && f.REASONING_EFFORT !== '') {
       if (!REASONING_EFFORTS.includes(f.REASONING_EFFORT)) {
@@ -406,6 +417,7 @@ function buildEndpoints(raw: RawEndpoint[], env: Record<string, string | undefin
       auth,
       ...(sandbox !== undefined ? { sandbox } : {}),
       ...(model !== undefined ? { model } : {}),
+      ...(preset !== undefined ? { preset } : {}),
       maxConcurrent: int('maxConcurrent', 'MAX_CONCURRENT', 1, 1000, ENDPOINT_DEFAULTS.maxConcurrent),
       maxQueue: int('maxQueue', 'MAX_QUEUE', 0, 100000, ENDPOINT_DEFAULTS.maxQueue),
       maxBodyBytes: int('maxBodyBytes', 'MAX_BODY_BYTES', 1, 10485760, ENDPOINT_DEFAULTS.maxBodyBytes),

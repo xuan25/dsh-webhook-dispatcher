@@ -59,6 +59,7 @@ guard); a duplicate endpoint `id` or `path` fails startup loudly.
 | `auth` | string | `""` | the ENV VAR NAME holding the expected token value (the value itself is read from the process env at request time; it is never stored or logged). Empty = open endpoint. A name that is unset or empty at startup fails startup fail-closed (no route registered, loud error naming the endpoint and the env name) |
 | `sandbox` | enum | absent | `read-only` \| `workspace-write` \| `danger-full-access`; applied to the trigger session via the per-session override (absent = the session default). The permission preset ids are 1:1 with these modes |
 | `model` | string | absent | the trigger-session model; overlays the model field of the deployment default selection ladder (agentDefaultModel service -> settings section -> `$DSH_HOME/settings.yaml`); absent = the ladder result (no route = the framework no-route rejection, surfaced as a failed session) |
+| `preset` | string | absent | the trigger session's agent preset. A named preset is a hard requirement with no fallback (so a typo'd preset id can never be hidden): an unknown preset id fails the dispatch as a `create_failed` delivery before the session is created; a preset that exists but is broken fails when it is mounted during session creation (also a `create_failed` delivery); a host without the agent preset service fails as `create_failed`. The boot validates the type only (preset ids are deployment-specific). Absent = the deployment-default preset (host without the preset service = the baseline composition, no error; a rejected default resolution = a visible warn + baseline; a broken default preset fails at the mount stage during creation, as a named preset would) |
 | `reasoningEffort` | string | absent | the trigger-session reasoning effort; a member of the closed level set `off` \| `minimal` \| `low` \| `medium` \| `high` \| `xhigh` \| `max` (validated at boot - an outside value rejects the boot on both channels, and the empty string is rejected on the config layer while an empty env value behaves as absent; the framework re-checks the per-model support of the route at first request). Absent = the framework's provider default |
 | `maxConcurrent` | int | `1` | 1..1000; the in-flight trigger-session slots of this endpoint (held from dispatch start until the session settles) |
 | `maxQueue` | int | `100` | 0..100000; the FIFO queue behind the slots; `0` = no queue (a delivery that cannot take a slot is immediately 429) |
@@ -78,6 +79,7 @@ declared one endpoint per id:
 | `auth` | `AUTH` |
 | `sandbox` | `SANDBOX` |
 | `model` | `MODEL` |
+| `preset` | `PRESET` |
 | `reasoningEffort` | `REASONING_EFFORT` |
 | `maxConcurrent` | `MAX_CONCURRENT` |
 | `maxQueue` | `MAX_QUEUE` |
@@ -183,10 +185,17 @@ Session mechanics (for debugging, not for acting on):
 
 - The session is created on the host `agents` service with an explicit
   `cwd` (the endpoint `cwd`, or the shared plugin directory) and the
-  deployment-default preset; the per-endpoint `sandbox` is applied as a
-  per-session override, and the per-endpoint `model` and `reasoningEffort`
-  ride the create options overlay (each absent field is omitted, so the
-  framework provider default stands).
+  endpoint's preset when configured - a named `preset` is a hard
+  requirement: an unknown id (or a host without the agent preset service)
+  settles `create_failed` before session creation, a broken composition
+  settles `create_failed` when the preset is mounted during creation - else
+  the
+  deployment-default preset (host without the preset service = the baseline
+  composition, no error; a rejected default resolution = warn + baseline;
+  a broken default fails at the mount stage during creation);
+  the per-endpoint `sandbox` is applied as a per-session override, and the
+  per-endpoint `model` and `reasoningEffort` ride the create options overlay
+  (each absent field is omitted, so the framework provider default stands).
 - Session creation is bounded by a 300 s deadline; a late create is
   cancelled and disposed (a `create_failed` outcome).
 - Settlement classifies the final `turn/end`: `completed` / `blocked` /
@@ -363,8 +372,9 @@ resp=$(curl -s -o /dev/null -w '%{http_code}' http://<host>:<port>/<path> -H 'X-
   `Retry-After` seconds. Persistent 429s = raise `maxConcurrent` /
   `maxQueue` or shorten the trigger work.
 - `create_failed` in the ring - the host `agents` service was missing, the
-  preset was unresolvable, the create rejected, or the 300 s create deadline
-  tripped (check the session log for the detail).
+  endpoint's named preset was unknown to the preset registry (or broken),
+  the create rejected, or the 300 s create deadline
+  tripped (check the plugin log / session log for the detail).
 - `failed` in the ring - the turn ended with a non-ok reason (e.g. `aborted`,
   a model route rejection, or an error); the ring row carries the session id
   - read that session's log for the detail.

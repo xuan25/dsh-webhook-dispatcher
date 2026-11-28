@@ -27,6 +27,22 @@ const {
 } = mod
 const { REASONING_EFFORTS } = await import(path.join(root, 'lib', 'config.js'))
 
+// The plugin-integration face constructs the real plugin class, whose config
+// fold reads process.env as the env channel: scrub the ambient WEBHOOK_*
+// variables (a deployment may set them, e.g. a placeholder endpoint) so the
+// suite is deterministic regardless of the host process environment. The
+// env-contract unit tests inject explicit records and are unaffected.
+const ambientWebhook = {}
+for (const key of Object.keys(process.env)) {
+  if (key.startsWith('WEBHOOK_')) {
+    ambientWebhook[key] = process.env[key]
+    delete process.env[key]
+  }
+}
+process.on('exit', () => {
+  Object.assign(process.env, ambientWebhook)
+})
+
 let checks = 0
 function ok(name, fn) {
   try {
@@ -240,6 +256,14 @@ ok('an absolute cwd is accepted', () => {
   const cfg = foldConfig({}, { endpoints: [{ id: 'gh', path: '/gh', cwd: '/tmp/wh' }] }, () => {})
   assert.equal(cfg.endpoints[0].cwd, '/tmp/wh')
 })
+ok('a config-layer preset is carried (the boot validates the type only: preset ids are deployment-specific)', () => {
+  const cfg = foldConfig({}, { endpoints: [{ id: 'gh', path: '/gh', preset: 'ops' }] }, () => {})
+  assert.equal(cfg.endpoints[0].preset, 'ops')
+})
+ok('an empty config-layer preset behaves as absent', () => {
+  const cfg = foldConfig({}, { endpoints: [{ id: 'gh', path: '/gh', preset: '' }] }, () => {})
+  assert.equal('preset' in cfg.endpoints[0], false)
+})
 ok('the numeric caps are the schema bounds (1000 / 100000 / 10 MiB)', () => {
   const cfg = foldConfig(
     {},
@@ -310,12 +334,19 @@ ok('two channels, two endpoints: the union of ids', () => {
 })
 ok('empty optional env values behave as absent', () => {
   const cfg = foldConfig(
-    { WEBHOOK_GH_PATH: '/g', WEBHOOK_GH_SANDBOX: '', WEBHOOK_GH_MODEL: '', WEBHOOK_GH_REASONING_EFFORT: '' },
+    {
+      WEBHOOK_GH_PATH: '/g',
+      WEBHOOK_GH_SANDBOX: '',
+      WEBHOOK_GH_MODEL: '',
+      WEBHOOK_GH_PRESET: '',
+      WEBHOOK_GH_REASONING_EFFORT: '',
+    },
     undefined,
     () => {},
   )
   assert.equal('sandbox' in cfg.endpoints[0], false)
   assert.equal('model' in cfg.endpoints[0], false)
+  assert.equal('preset' in cfg.endpoints[0], false)
   assert.equal('reasoningEffort' in cfg.endpoints[0], false)
 })
 throws('an env declaration without PATH rejects the boot', () =>
@@ -358,6 +389,36 @@ ok('the config channel accepts every level of the closed set', () => {
 throws('an env reasoningEffort outside the closed set', () =>
   foldConfig({ WEBHOOK_GH_PATH: '/g', WEBHOOK_GH_REASONING_EFFORT: 'banana' }, undefined, () => {}),
 )
+ok('a valid env preset is carried (no closed set: any non-empty string is a preset id)', () => {
+  const cfg = foldConfig({ WEBHOOK_GH_PATH: '/g', WEBHOOK_GH_PRESET: 'ops' }, undefined, () => {})
+  assert.equal(cfg.endpoints[0].preset, 'ops')
+})
+throws('a PRESET-only env declaration rejects the boot', () => foldConfig({ WEBHOOK_GH_PRESET: 'x' }, undefined, () => {}))
+ok('a valid PRESET env value produces no boot warning', () => {
+  const warnings = []
+  foldConfig({ WEBHOOK_GH_PATH: '/g', WEBHOOK_GH_PRESET: 'ops' }, undefined, (msg) => warnings.push(msg))
+  assert.deepEqual(warnings, [])
+})
+ok('a PRESET-like mistyped env suffix warns at boot', () => {
+  const warnings = []
+  foldConfig({ WEBHOOK_GH_PATH: '/g', WEBHOOK_GH_PRSET: 'ops' }, undefined, (msg) => warnings.push(msg))
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /WEBHOOK_GH_PRSET/)
+})
+ok('preset precedence: config beats env; an env-only preset survives the merge', () => {
+  const both = foldConfig(
+    { WEBHOOK_GH_PATH: '/env', WEBHOOK_GH_PRESET: 'env-preset' },
+    validate({ endpoints: [{ id: 'gh', path: '/cfg', preset: 'cfg-preset' }] }),
+    () => {},
+  )
+  assert.equal(both.endpoints[0].preset, 'cfg-preset')
+  const envOnly = foldConfig(
+    { WEBHOOK_GH_PATH: '/env', WEBHOOK_GH_PRESET: 'env-preset' },
+    validate({ endpoints: [{ id: 'gh', path: '/cfg' }] }),
+    () => {},
+  )
+  assert.equal(envOnly.endpoints[0].preset, 'env-preset')
+})
 throws('an env integer outside the shape (MAX_QUEUE=abc)', () =>
   foldConfig({ WEBHOOK_GH_PATH: '/g', WEBHOOK_GH_MAX_QUEUE: 'abc' }, undefined, () => {}),
 )
@@ -1443,6 +1504,135 @@ await okA('plugin: the deployment default preset is mounted through the create s
   assert.equal(agents.calls[0].meta.agentPreset, 'default-preset')
   assert.ok(typeof agents.calls[0].setup === 'function')
   assert.deepEqual(mounts, [['ctx-x', 'default-preset']])
+  assert.equal(plugin.status().endpoints[0].lastDelivery.outcome, 'ok')
+})
+
+await okA('plugin: a named endpoint preset is a hard requirement and is mounted through the create setup hook', async () => {
+  dropHandoverSlot()
+  const mounts = []
+  const resolved = []
+  const agents = makeFakeAgents(async (options) => {
+    if (options.setup) await options.setup('ctx-x')
+    return okHandle().handle
+  })
+  const { ctx, routes } = makeFakeCtx({
+    agents,
+    agentPresets: {
+      resolve: async (id) => {
+        resolved.push(id)
+        if (id === 'ghost') throw new Error(`unknown preset "${id}"`)
+        return { id }
+      },
+      mount: async (agentCtx, id) => {
+        mounts.push([agentCtx, id])
+      },
+    },
+    dshHomePath: (p) => path.join(wsTmp, p),
+  })
+  const plugin = new DshWebhookDispatcherPlugin(ctx, { endpoints: [{ ...ENDPOINT_GH, preset: 'ops' }] })
+  routes.get('/gh').handler(fakeReq({ method: 'GET' }).req, fakeRes())
+  await flush()
+  assert.deepEqual(resolved, ['ops'], 'the named preset is resolved by id')
+  assert.equal(agents.calls[0].meta.agentPreset, 'ops')
+  assert.deepEqual(mounts, [['ctx-x', 'ops']])
+  assert.equal(plugin.status().config.endpoints[0].preset, 'ops', 'the status config view carries the preset')
+  assert.equal(plugin.status().endpoints[0].lastDelivery.outcome, 'ok')
+})
+
+await okA('plugin: a broken named preset fails at the mount stage inside create (the deployed registry resolves it, the setup hook rejects)', async () => {
+  dropHandoverSlot()
+  const agents = makeFakeAgents(async (options) => {
+    // The create's setup hook mounts the preset; a broken composition rejects it.
+    if (options.setup) await options.setup('ctx-x')
+    return okHandle().handle
+  })
+  const { ctx, routes, logs } = makeFakeCtx({
+    agents,
+    agentPresets: {
+      resolve: async (id) => {
+        // The deployed framework registry returns broken presets with a note,
+        // it does not reject them.
+        if (id === 'ops') throw new Error(`unknown preset "${id}"`)
+        return { id: 'ops-broken', broken: 'agent-preset/invalid: composition invalid' }
+      },
+      mount: async (agentCtx, id) => {
+        if (id === 'ops-broken') throw new Error('agent-preset/invalid: composition invalid')
+      },
+    },
+    dshHomePath: (p) => path.join(wsTmp, p),
+  })
+  const plugin = new DshWebhookDispatcherPlugin(ctx, { endpoints: [{ ...ENDPOINT_GH, preset: 'ops-broken' }] })
+  routes.get('/gh').handler(fakeReq({ method: 'GET' }).req, fakeRes())
+  await flush()
+  const last = plugin.status().endpoints[0].lastDelivery
+  assert.equal(last.outcome, 'create_failed')
+  assert.equal(agents.calls.length, 1, 'the create was attempted and rejected by the setup hook')
+  assert.ok(
+    logs.warn.some((m) => m.includes('agent create failed')),
+    'the mount-stage rejection settles as a create failure with the create detail',
+  )
+})
+
+await okA('plugin: an unresolvable named preset fails the dispatch as create_failed, with no fallback to the default', async () => {
+  dropHandoverSlot()
+  const agents = makeFakeAgents(() => Promise.resolve(okHandle().handle))
+  const { ctx, routes, logs } = makeFakeCtx({
+    agents,
+    agentPresets: {
+      resolve: async (id) => {
+        throw new Error(`unknown preset "${id}"`)
+      },
+      mount: async () => {},
+    },
+    dshHomePath: (p) => path.join(wsTmp, p),
+  })
+  const plugin = new DshWebhookDispatcherPlugin(ctx, { endpoints: [{ ...ENDPOINT_GH, preset: 'ghost' }] })
+  routes.get('/gh').handler(fakeReq({ method: 'GET' }).req, fakeRes())
+  await flush()
+  const last = plugin.status().endpoints[0].lastDelivery
+  assert.equal(last.outcome, 'create_failed')
+  assert.equal(agents.calls.length, 0, 'create is never attempted for a hard-failed preset')
+  assert.ok(
+    logs.warn.some((m) => m.includes('agent preset "ghost" is unavailable: unknown preset "ghost"')),
+    'the create failure detail (with the resolution error text) reaches the plugin log',
+  )
+})
+
+await okA('plugin: a named preset on a host without the preset service fails the dispatch as create_failed', async () => {
+  dropHandoverSlot()
+  const agents = makeFakeAgents(() => Promise.resolve(okHandle().handle))
+  const { ctx, routes, logs } = makeFakeCtx({ agents, dshHomePath: (p) => path.join(wsTmp, p) })
+  const plugin = new DshWebhookDispatcherPlugin(ctx, { endpoints: [{ ...ENDPOINT_GH, preset: 'ghost' }] })
+  routes.get('/gh').handler(fakeReq({ method: 'GET' }).req, fakeRes())
+  await flush()
+  assert.equal(plugin.status().endpoints[0].lastDelivery.outcome, 'create_failed')
+  assert.equal(agents.calls.length, 0)
+  assert.ok(logs.warn.some((m) => m.includes('no agent preset service')))
+})
+
+await okA('plugin: the named preset rides alongside the endpoint model overlay', async () => {
+  dropHandoverSlot()
+  const agents = makeFakeAgents(async (options) => {
+    if (options.setup) await options.setup('ctx-x')
+    return okHandle().handle
+  })
+  const { ctx, routes } = makeFakeCtx({
+    agents,
+    agentPresets: {
+      resolve: async (id) => {
+        if (id === 'ops') return { id }
+        throw new Error(`unknown preset "${id}"`)
+      },
+      mount: async () => {},
+    },
+    agentDefaultModel: { currentSelection: () => ({ provider: 'p1', model: 'm1' }) },
+    dshHomePath: (p) => path.join(wsTmp, p),
+  })
+  const plugin = new DshWebhookDispatcherPlugin(ctx, { endpoints: [{ ...ENDPOINT_GH, preset: 'ops', model: 'em' }] })
+  routes.get('/gh').handler(fakeReq({ method: 'GET' }).req, fakeRes())
+  await flush()
+  assert.deepEqual(agents.calls[0].agentOptions, { provider: 'p1', model: 'em' })
+  assert.equal(agents.calls[0].meta.agentPreset, 'ops')
   assert.equal(plugin.status().endpoints[0].lastDelivery.outcome, 'ok')
 })
 

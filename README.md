@@ -11,7 +11,8 @@ per-service bridge code.
   @deepseek-ai/dsh-host-webserver - see Cross-profile deployment); external
   reachability is the operator's reverse-proxy decision
 - Per-endpoint configuration: identity (id / path / name), token auth, policy
-  text, working directory, sandbox, model, reasoning effort, and resource limits
+  text, working directory, sandbox, model, agent preset, reasoning effort,
+  and resource limits
 - Each admitted delivery spawns a fresh agent session; per-endpoint
   concurrency and queue caps, with `429` + `Retry-After` backpressure
 - A single `webhook status` tool verb reports live routes, queue depth, and
@@ -74,6 +75,7 @@ layer > env > built-in defaults.
         # auth: <TOKEN_ENV>           (env var NAME holding the token value; empty = open endpoint)
         # sandbox: workspace-write    (read-only | workspace-write | danger-full-access)
         # model: some/model           (default: the default selection ladder)
+        # preset: <name>              (agent preset; a named preset that is unknown or broken fails the dispatch; absent: the deployment default preset)
         # reasoningEffort: low        (closed set off|minimal|low|medium|high|xhigh|max; absent: the framework provider default)
         # maxConcurrent: 1            (default)
         # maxQueue: 100               (default)
@@ -93,6 +95,7 @@ WEBHOOK_<NAME>_PATH=/<path>
 WEBHOOK_<NAME>_POLICY="Treat the content as a task description and act on it."
 WEBHOOK_<NAME>_AUTH=<TOKEN_ENV>   # the NAME of the env holding the token value
 WEBHOOK_<NAME>_MODEL=some/model
+WEBHOOK_<NAME>_PRESET=<name>
 WEBHOOK_<NAME>_REASONING_EFFORT=low
 <TOKEN_ENV>=...
 ```
@@ -106,6 +109,7 @@ WEBHOOK_<NAME>_REASONING_EFFORT=low
 | `auth` | `AUTH` | empty (open endpoint) |
 | `sandbox` | `SANDBOX` | the session default |
 | `model` | `MODEL` | the default selection ladder |
+| `preset` | `PRESET` | the deployment default preset (a named preset that is unknown or broken fails the dispatch as create_failed) |
 | `reasoningEffort` | `REASONING_EFFORT` | the framework provider default (closed set off/minimal/low/medium/high/xhigh/max, validated at boot) |
 | `maxConcurrent` | `MAX_CONCURRENT` | 1 |
 | `maxQueue` | `MAX_QUEUE` | 100 |
